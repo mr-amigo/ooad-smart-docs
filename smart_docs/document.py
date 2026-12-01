@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -46,44 +48,88 @@ class ImageDocument(FileDocument):
 
 
 class DocumentDecorator(Document):
-    """Base decorator: forwards everything to the wrapped document. TODO: implement."""
+    """Base decorator: wraps a Document and forwards ``key`` and ``parse()`` to it.
+
+    A decorator is itself a Document, so decorators can wrap each other.
+    """
 
     def __init__(self, document: Document):
-        raise NotImplementedError
+        if not isinstance(document, Document):
+            raise TypeError(f"expected a Document, got {type(document).__name__}")
+        self._document = document
+
+    @property
+    def document(self) -> Document:
+        return self._document
+
+    @property
+    def key(self) -> str:
+        return self._document.key
+
+    def parse(self) -> str:
+        return self._document.parse()
 
 
 class TimedDocument(DocumentDecorator):
-    """Measures how long parse() takes; keeps it in ``last_duration`` (seconds, None before the first call).
+    """Measures how long parse() takes; keeps it in ``last_duration`` (seconds, None before the first call)."""
 
-    TODO: implement.
-    """
+    def __init__(self, document: Document):
+        super().__init__(document)
+        self.last_duration: float | None = None
+
+    def parse(self) -> str:
+        start = time.perf_counter()
+        try:
+            return super().parse()
+        finally:
+            self.last_duration = time.perf_counter() - start
 
 
 class SqliteCache:
-    """A key -> text cache in SQLite (":memory:" by default, or a file that survives restarts).
-
-    TODO: implement get(key) -> str | None, put(key, text), close().
-    """
+    """A key -> text cache in SQLite (":memory:" by default, or a file that survives restarts)."""
 
     def __init__(self, path: str | Path = ":memory:"):
-        raise NotImplementedError
+        self.path = str(path)
+        self._conn = sqlite3.connect(self.path)
+        with self._conn:
+            self._conn.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, text TEXT NOT NULL)")
 
     def get(self, key: str) -> str | None:
-        raise NotImplementedError
+        row = self._conn.execute("SELECT text FROM cache WHERE key = ?", (key,)).fetchone()
+        return None if row is None else row[0]
 
     def put(self, key: str, text: str) -> None:
-        raise NotImplementedError
+        with self._conn:
+            self._conn.execute("INSERT OR REPLACE INTO cache (key, text) VALUES (?, ?)", (key, text))
 
     def close(self) -> None:
-        raise NotImplementedError
+        self._conn.close()
+
+    def __enter__(self) -> SqliteCache:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
 
 class CachedDocument(DocumentDecorator):
     """Looks in the cache first (by ``key``); parses and stores only on a miss.
 
     After parse(), ``hit`` is True if the text came from the cache, False if it was parsed.
-    TODO: implement.
     """
 
     def __init__(self, document: Document, cache: SqliteCache):
-        raise NotImplementedError
+        super().__init__(document)
+        self.cache = cache
+        self.hit: bool | None = None
+
+    def parse(self) -> str:
+        key = self.key
+        text = self.cache.get(key)
+        if text is not None:
+            self.hit = True
+            return text
+        text = super().parse()
+        self.cache.put(key, text)
+        self.hit = False
+        return text
